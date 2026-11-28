@@ -122,18 +122,19 @@ def get_asset_path(filename: str) -> str:
     return str(get_app_dir() / filename)
 
 
-_ICON_CACHE: Dict[str, QPixmap] = {}
+_ICON_CACHE: Dict[str, Tuple[int, QPixmap]] = {}
 _ICON_PROVIDER: Optional[QFileIconProvider] = None
 
 def get_executable_icon(target_path: str, lnk_path: str = "", target_size: int = 128) -> QPixmap:
     """
     Extracts high-resolution native icon from Windows executable or shortcut (.lnk).
-    Caches pixmaps in memory for maximum rendering performance.
+    Caches only the most recent size per executable (icon size follows card width).
     """
     global _ICON_PROVIDER
-    cache_key = f"{target_path}|{lnk_path}|{target_size}"
-    if cache_key in _ICON_CACHE:
-        return _ICON_CACHE[cache_key]
+    cache_key = f"{target_path}|{lnk_path}"
+    entry = _ICON_CACHE.get(cache_key)
+    if entry and entry[0] == target_size:
+        return entry[1]
 
     if _ICON_PROVIDER is None:
         _ICON_PROVIDER = QFileIconProvider()
@@ -169,7 +170,7 @@ def get_executable_icon(target_path: str, lnk_path: str = "", target_size: int =
         except Exception as e:
             print(f"[IconExtract] Error extracting icon for {path_to_inspect}: {e}")
 
-    _ICON_CACHE[cache_key] = pix
+    _ICON_CACHE[cache_key] = (target_size, pix)
     return pix
 
 
@@ -210,25 +211,47 @@ def get_platform_pixmap(platform: str, width: int = 16, height: int = 16) -> QPi
     return pix
 
 
-_COVER_CACHE: Dict[str, QPixmap] = {}
-_RAW_COVER_CACHE: Dict[str, QPixmap] = {}
+# Memory model (v1.3.9):
+# - _COVER_CACHE keeps exactly ONE scaled pixmap per cover+mode (the size currently on screen).
+#   Card width follows the window width, so keying by size used to grow without bound on every resize.
+# - _RAW_COVER_CACHE holds decoded originals only while the user is actively resizing; it is
+#   released automatically after RAW_CACHE_IDLE_MS of no cover requests.
+_COVER_CACHE: Dict[str, Tuple[int, int, QPixmap]] = {}
+_RAW_COVER_CACHE: Dict[str, QImage] = {}
+RAW_CACHE_IDLE_MS = 3000
+_RAW_RELEASE_TIMER: Optional[QtCore.QTimer] = None
+
+
+def _schedule_raw_cache_release():
+    """(Re)starts a single-shot timer that drops decoded originals once resizing settles."""
+    global _RAW_RELEASE_TIMER
+    if QApplication.instance() is None:
+        return
+    if _RAW_RELEASE_TIMER is None:
+        _RAW_RELEASE_TIMER = QtCore.QTimer()
+        _RAW_RELEASE_TIMER.setSingleShot(True)
+        _RAW_RELEASE_TIMER.timeout.connect(_RAW_COVER_CACHE.clear)
+    _RAW_RELEASE_TIMER.start(RAW_CACHE_IDLE_MS)
+
 
 def get_cached_cover_pixmap(cover_path: str, poster_width: int, poster_height: int, is_grayscale: bool = False) -> Optional[QPixmap]:
-    """Caches scaled cover posters in memory to avoid repetitive disk I/O and expensive smooth transformations."""
+    """Returns the cover scaled to the given poster size, caching only the current size per cover."""
     if not cover_path or not os.path.exists(cover_path):
         return None
     mode_tag = "gray" if is_grayscale else "color"
-    cache_key = f"{cover_path}|{poster_width}|{poster_height}|{mode_tag}"
-    if cache_key in _COVER_CACHE:
-        return _COVER_CACHE[cache_key]
+    cache_key = f"{cover_path}|{mode_tag}"
+    entry = _COVER_CACHE.get(cache_key)
+    if entry and entry[0] == poster_width and entry[1] == poster_height:
+        return entry[2]
 
     try:
         raw_pix = _RAW_COVER_CACHE.get(cover_path)
         if raw_pix is None or raw_pix.isNull():
-            raw_pix = QPixmap(cover_path)
+            raw_pix = QImage(cover_path)
             if raw_pix.isNull():
                 return None
             _RAW_COVER_CACHE[cover_path] = raw_pix
+        _schedule_raw_cache_release()
 
         scaled = raw_pix.scaled(
             poster_width, poster_height,
@@ -237,15 +260,41 @@ def get_cached_cover_pixmap(cover_path: str, poster_width: int, poster_height: i
         )
         cropped = scaled.copy(0, 0, poster_width, poster_height)
         if is_grayscale:
-            img = cropped.toImage().convertToFormat(QImage.Format.Format_Grayscale8)
-            res_pix = QPixmap.fromImage(img)
-        else:
-            res_pix = cropped
-        _COVER_CACHE[cache_key] = res_pix
+            cropped = cropped.convertToFormat(QImage.Format.Format_Grayscale8)
+        res_pix = QPixmap.fromImage(cropped)
+        _COVER_CACHE[cache_key] = (poster_width, poster_height, res_pix)
         return res_pix
     except Exception as e:
         print(f"[CoverCache] Error loading {cover_path}: {e}")
         return None
+
+def exec_dialog(dlg: QDialog) -> int:
+    """Runs a modal dialog, then schedules its deletion.
+
+    Dialogs created with a parent are owned by Qt; dropping the Python reference does NOT
+    free them, so every opened dialog (with its posters/screenshots) used to stay in RAM.
+    deleteLater() runs only once control returns to this event-loop level, so callers can
+    still read attributes such as dlg.selected_exe right after this returns."""
+    result = dlg.exec()
+    dlg.deleteLater()
+    return result
+
+
+def trim_process_memory():
+    """Returns unused memory to Windows (used while the app sits in the System Tray)."""
+    import gc
+    gc.collect()
+    _RAW_COVER_CACHE.clear()
+    _ICON_CACHE.clear()
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception as e:
+        print(f"[Memory] Working set trim failed: {e}")
+
 
 def clear_cover_cache(cover_path: Optional[str] = None):
     """Invalidates cached cover pixmaps when a cover is downloaded or updated."""
@@ -2141,7 +2190,7 @@ class SettingsDialog(QDialog):
                 self.update_status_lbl.setText(f"🎉 พบเวอร์ชันใหม่: v{new_v}!")
                 self.update_status_lbl.setStyleSheet("color: #22c55e; font-weight: bold; font-size: 13px;")
                 dlg = updater.UpdateDialog(update_info, parent=self)
-                dlg.exec()
+                exec_dialog(dlg)
             else:
                 curr_v = updater.get_current_version()
                 self.update_status_lbl.setText(f"✅ คุณกำลังใช้งานเวอร์ชันล่าสุดแล้ว (v{curr_v})")
@@ -2472,7 +2521,7 @@ class OnlineCoverDialog(QDialog):
 
     def prompt_sgdb_api_key(self):
         dlg = SettingsDialog(self.db, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
             self.update_sgdb_key_btn_appearance()
             if self.search_input.text().strip():
                 self.perform_name_search()
@@ -3536,7 +3585,7 @@ class GameDetailDialog(QDialog):
 
     def show_fullscreen_screenshot(self, img_path_or_url: str):
         viewer = ScreenshotViewerDialog(img_path_or_url, self)
-        viewer.exec()
+        exec_dialog(viewer)
 
     def launch_game(self):
         self.accept()
@@ -3568,7 +3617,7 @@ class GameDetailDialog(QDialog):
             self.game["cover_path"] = dest
 
         dlg = OnlineCoverDialog(self.game["name"], target_cover_path=dest, db=self.db, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
             if dlg.custom_image_applied:
                 self.db.update_game(self.game["id"], cover_path=dest)
                 self.update_poster()
@@ -3703,7 +3752,7 @@ class GameDetailDialog(QDialog):
 
     def change_executable(self):
         dlg = ChangeExeDialog(self.game, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_exe:
+        if exec_dialog(dlg) == QDialog.DialogCode.Accepted and dlg.selected_exe:
             new_exe = dlg.selected_exe
             updates = {"exe_path": new_exe}
             if new_exe.lower().endswith(".lnk"):
@@ -3759,7 +3808,7 @@ class GameDetailDialog(QDialog):
 
     def choose_border_color(self):
         dlg = BorderColorDialog(self.game.get("border_color"), game_name=self.game["name"], db=self.db, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
             new_color = dlg.selected_color
             self.game["border_color"] = new_color
             self.db.update_game(self.game["id"], border_color=new_color)
@@ -4519,7 +4568,7 @@ class MainWindow(QMainWindow):
         )
         if reply == QMessageBox.StandardButton.Yes:
             dlg = updater.UpdateDialog(update_info, parent=self)
-            dlg.exec()
+            exec_dialog(dlg)
 
     def setup_ui(self):
         self.setStyleSheet(f"""
@@ -5169,7 +5218,7 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         try:
             dlg = SettingsDialog(self.db, parent=self)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
+            if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
                 self.apply_theme_settings()
                 for card in self.card_widgets.values():
                     card.update_badges()
@@ -5948,6 +5997,15 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         QtCore.QTimer.singleShot(60, lambda: self.rearrange_grid(update_tabs=False))
 
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # Hidden to System Tray: give unused memory back to Windows once things settle
+        QtCore.QTimer.singleShot(1500, self._trim_memory_if_hidden)
+
+    def _trim_memory_if_hidden(self):
+        if not self.isVisible():
+            trim_process_memory()
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QtCore.QEvent.Type.ActivationChange and self.isActiveWindow():
@@ -6233,7 +6291,7 @@ class MainWindow(QMainWindow):
             on_play_callback=self.launch_game,
             parent=self
         )
-        dlg.exec()
+        exec_dialog(dlg)
 
     def on_game_updated(self, game_id: str):
         fresh_game = self.db.get_game(game_id)
@@ -6387,7 +6445,7 @@ class MainWindow(QMainWindow):
 
         elif action == "choose_border_color":
             dlg = BorderColorDialog(game.get("border_color"), game_name=game["name"], db=self.db, parent=self)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
+            if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
                 self.db.update_game(game["id"], border_color=dlg.selected_color)
                 game["border_color"] = dlg.selected_color
                 self.on_game_updated(game["id"])
@@ -6409,7 +6467,7 @@ class MainWindow(QMainWindow):
                 game["cover_path"] = dest
 
                 dlg = OnlineCoverDialog(game["name"], target_cover_path=dest, db=self.db, parent=self)
-                if dlg.exec() == QDialog.DialogCode.Accepted:
+                if exec_dialog(dlg) == QDialog.DialogCode.Accepted:
                     if dlg.custom_image_applied:
                         self.db.update_game(game["id"], cover_path=dest)
                         self.on_game_updated(game["id"])
@@ -6487,7 +6545,7 @@ class MainWindow(QMainWindow):
 
         elif action == "change_exe":
             dlg = ChangeExeDialog(game, self)
-            if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_exe:
+            if exec_dialog(dlg) == QDialog.DialogCode.Accepted and dlg.selected_exe:
                 new_exe = dlg.selected_exe
                 updates = {"exe_path": new_exe}
                 if new_exe.lower().endswith(".lnk"):
@@ -6668,7 +6726,7 @@ class MainWindow(QMainWindow):
     def open_supporters_dialog(self):
         from supporter_dialog import SupportersDialog
         dlg = SupportersDialog(self, app_name="GameVault by MeN9CH")
-        dlg.exec()
+        exec_dialog(dlg)
 
     def on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -6795,6 +6853,9 @@ def main():
     start_minimized = "--minimized" in sys.argv or "--tray" in sys.argv
     if not start_minimized:
         window.show()
+    else:
+        # Started straight into the tray (Windows autostart): trim after startup work settles
+        QtCore.QTimer.singleShot(8000, window._trim_memory_if_hidden)
 
     sys.exit(app.exec())
 
