@@ -253,6 +253,10 @@ class LibraryDB:
             return False
 
         def is_game_installed(g: Dict) -> bool:
+            # Steam games: trust the synced is_installed flag (Steam may leave the folder behind
+            # after uninstalling, and exe_path can point at that folder).
+            if is_steam(g):
+                return bool(g.get("is_installed", True))
             if g.get("exe_path") and os.path.exists(g["exe_path"]):
                 return True
             return bool(g.get("is_installed", False))

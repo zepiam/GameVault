@@ -332,7 +332,10 @@ def sync_steam_library_into_db(db, progress_callback=None, cancel_flag=None) -> 
         if g:
             # Already in DB, make sure is_installed is False if exe does not exist
             exe = g.get("exe_path", "")
-            if not exe or not os.path.exists(exe):
+            # For Steam-managed games a leftover folder (exe_path may point at it) is not an install
+            exe_missing = (not exe or not os.path.exists(exe)
+                           or (_is_steam_managed(g) and not os.path.isfile(exe)))
+            if exe_missing:
                 if g.get("is_installed", True):
                     db.update_game(g["id"], is_installed=False)
             processed += 1
@@ -479,6 +482,18 @@ def get_steam_last_played_map(steam_path: str) -> Dict[int, int]:
     return last_played_map
 
 
+def _is_steam_managed(g: Dict) -> bool:
+    """True if the game is installed/managed by Steam (synced from Steam, or lives in a
+    Steam library's steamapps\\common folder) rather than a local game with a Steam appid."""
+    if g.get("source") == "steam":
+        return True
+    for key in ("folder_path", "exe_path"):
+        p = (g.get(key) or "").lower().replace("/", "\\")
+        if "\\steamapps\\common\\" in p:
+            return True
+    return False
+
+
 def check_and_update_installed_steam_games(db) -> int:
     """
     Super-fast lightweight check (takes 2-5ms) comparing Steam appmanifest files
@@ -541,14 +556,15 @@ def check_and_update_installed_steam_games(db) -> int:
                 if not g.get("folder_path") and folder:
                     updates["folder_path"] = folder
         else:
-            # Not in Steam manifests
-            # If it's a Steam source game and was marked installed, check if folder/exe still exists
-            if g.get("source") == "steam" and is_currently_installed:
-                folder = g.get("folder_path", "")
+            # Not in Steam manifests => Steam no longer considers it installed.
+            # Only Steam-managed games are affected (local games that merely borrowed a Steam
+            # cover/appid keep their state). Steam often leaves the folder behind with saves,
+            # configs or shader caches, so the folder's existence is NOT proof of installation;
+            # the game's executable is.
+            if is_currently_installed and installed_map and _is_steam_managed(g):
                 exe = g.get("exe_path", "")
-                folder_exists = bool(folder and os.path.isdir(folder))
-                exe_exists = bool(exe and os.path.exists(exe))
-                if not folder_exists and not exe_exists:
+                exe_exists = bool(exe and os.path.isfile(exe))
+                if not exe_exists:
                     updates["is_installed"] = False
                     changed += 1
 
