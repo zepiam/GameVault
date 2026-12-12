@@ -165,7 +165,10 @@ class LibraryDB:
                 return g
         return None
 
-    def remove_game(self, game_id: str):
+    def remove_game(self, game_id: str, remember_ignored: bool = True):
+        """Removes a game from the library.
+        remember_ignored=False is used when the game's files were deleted from disk: the paths no
+        longer exist, and a later reinstall to the same folder should be detected again."""
         game = self.get_game(game_id)
         if game:
             cover_path = game.get("cover_path")
@@ -174,15 +177,24 @@ class LibraryDB:
                     os.remove(cover_path)
                 except OSError:
                     pass
+            # Cached Steam screenshots for this game (<id>_ss_<n>.jpg)
+            try:
+                prefix = f"{game_id}_ss_"
+                for fn in os.listdir(self.covers_dir):
+                    if fn.startswith(prefix):
+                        os.remove(os.path.join(self.covers_dir, fn))
+            except OSError:
+                pass
 
-            # Remember removed paths in ignored list so scanner never re-adds it
-            ignored = self.get_setting("ignored_paths", [])
-            for p in [game.get("exe_path"), game.get("folder_path")]:
-                if p:
-                    norm = os.path.normpath(p).lower()
-                    if norm not in [os.path.normpath(x).lower() for x in ignored]:
-                        ignored.append(norm)
-            self.set_setting("ignored_paths", ignored)
+            if remember_ignored:
+                # Remember removed paths in ignored list so scanner never re-adds it
+                ignored = self.get_setting("ignored_paths", [])
+                for p in [game.get("exe_path"), game.get("folder_path")]:
+                    if p:
+                        norm = os.path.normpath(p).lower()
+                        if norm not in [os.path.normpath(x).lower() for x in ignored]:
+                            ignored.append(norm)
+                self.set_setting("ignored_paths", ignored)
 
             self.games = [g for g in self.games if g.get("id") != game_id]
             self.save()

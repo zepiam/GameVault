@@ -4377,6 +4377,9 @@ class GameCard(QFrame):
         act_open_dir = menu.addAction("📂 Open Folder" if is_sw else "📂 Open Game Folder")
         menu.addSeparator()
         act_remove = menu.addAction("🗑 Remove from Library")
+        act_delete_files = None
+        if not is_sw and get_game_platform(self.game) == "local":
+            act_delete_files = menu.addAction("⚠ ลบเกมออกจากเครื่อง (ลบทั้งโฟลเดอร์)...")
 
         action = menu.exec(pos)
         if action == act_play:
@@ -4397,6 +4400,26 @@ class GameCard(QFrame):
             self.action_requested.emit("open_dir", self.game)
         elif action == act_remove:
             self.action_requested.emit("remove", self.game)
+        elif act_delete_files and action == act_delete_files:
+            self.action_requested.emit("delete_from_disk", self.game)
+
+
+class DeleteFolderWorker(QThread):
+    """Deletes (or moves to Recycle Bin) a game folder off the UI thread."""
+    done = pyqtSignal(bool, str)
+
+    def __init__(self, folder: str, permanent: bool, parent=None):
+        super().__init__(parent)
+        self.folder = folder
+        self.permanent = permanent
+
+    def run(self):
+        import game_files
+        try:
+            ok, err = game_files.delete_folder(self.folder, self.permanent)
+        except Exception as e:
+            ok, err = False, str(e)
+        self.done.emit(ok, err)
 
 
 class SilentUpdateCheckThread(QThread):
@@ -6579,6 +6602,100 @@ class MainWindow(QMainWindow):
             if confirm == QMessageBox.StandardButton.Yes:
                 self.db.remove_game(game["id"])
                 self.load_games_to_ui()
+
+        elif action == "delete_from_disk":
+            self.delete_game_from_disk(game)
+
+    def delete_game_from_disk(self, game: Dict):
+        """Deletes a Local game's whole install folder from disk, after explicit confirmation."""
+        import game_files
+
+        if getattr(self, "_delete_worker", None) is not None and self._delete_worker.isRunning():
+            QMessageBox.information(self, "กำลังลบเกมอื่นอยู่", "กรุณารอให้การลบเกมก่อนหน้าเสร็จก่อนครับ")
+            return
+
+        monitored = self.db.get_setting("monitored_folders", []) or []
+        folder, reason = game_files.resolve_game_folder(game, self.db.get_all_games(), monitored, str(get_app_dir()))
+        if not folder:
+            QMessageBox.warning(self, "ลบเกมออกจากเครื่องไม่ได้", reason)
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            total_bytes, file_count = game_files.folder_stats(folder)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("ลบเกมออกจากเครื่อง")
+        box.setText(f"ต้องการลบ \"{game['name']}\" ออกจากเครื่องใช่ไหม?")
+        box.setInformativeText(
+            "จะลบทั้งโฟลเดอร์นี้ออกจากเครื่อง ไม่ใช่แค่เอาออกจากคลัง:\n\n"
+            f"📁 {folder}\n"
+            f"ขนาด {game_files.format_size(total_bytes)}  ·  {file_count:,} ไฟล์\n\n"
+            "ไฟล์เซฟที่อยู่ในโฟลเดอร์นี้จะถูกลบไปด้วย\n"
+            "• ย้ายไปถังขยะ: กู้คืนได้จาก Recycle Bin\n"
+            "• ลบถาวร: คืนพื้นที่ทันที แต่กู้คืนไม่ได้"
+        )
+        btn_trash = box.addButton("🗑 ย้ายไปถังขยะ", QMessageBox.ButtonRole.AcceptRole)
+        btn_perm = box.addButton("ลบถาวร", QMessageBox.ButtonRole.DestructiveRole)
+        btn_cancel = box.addButton("ยกเลิก", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.setEscapeButton(btn_cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        if clicked not in (btn_trash, btn_perm):
+            return
+
+        permanent = clicked is btn_perm
+        if permanent:
+            again = QMessageBox.warning(
+                self, "ยืนยันการลบถาวร",
+                f"ลบ \"{game['name']}\" แบบถาวร?\n\n{folder}\n\nไฟล์ทั้งหมดจะหายไปและกู้คืนไม่ได้",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            if again != QMessageBox.StandardButton.Yes:
+                return
+
+        prog = QtWidgets.QProgressDialog(
+            f"กำลัง{'ลบ' if permanent else 'ย้ายไปถังขยะ'}: {game['name']}\n{folder}", None, 0, 0, self
+        )
+        prog.setWindowTitle("กำลังลบเกม")
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setCancelButton(None)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        worker = DeleteFolderWorker(folder, permanent, self)
+        self._delete_worker = worker
+        worker.done.connect(
+            lambda ok, err: self._on_game_folder_deleted(game, folder, permanent, ok, err, prog)
+        )
+        worker.start()
+
+    def _on_game_folder_deleted(self, game: Dict, folder: str, permanent: bool, ok: bool, err: str, prog):
+        prog.close()
+        prog.deleteLater()
+        worker = getattr(self, "_delete_worker", None)
+        if worker is not None:
+            worker.wait()
+            worker.deleteLater()
+            self._delete_worker = None
+
+        if ok or not os.path.exists(folder):
+            clear_cover_cache(game.get("cover_path"))
+            self.db.remove_game(game["id"], remember_ignored=False)
+            self.load_games_to_ui()
+            where = "ลบถาวรแล้ว" if permanent else "ย้ายไปถังขยะแล้ว (กู้คืนได้จาก Recycle Bin)"
+            QMessageBox.information(self, "ลบเกมเรียบร้อย", f"\"{game['name']}\" {where}")
+        else:
+            QMessageBox.warning(
+                self, "ลบเกมไม่สำเร็จ",
+                f"ลบ \"{game['name']}\" ไม่สำเร็จ\n\n{err}\n\nเกมยังอยู่ในคลังเหมือนเดิม"
+            )
 
     def get_appropriate_tray_icon_path(self) -> str:
         """Determines whether to show white or dark tray icon based on settings and Windows taskbar theme."""
