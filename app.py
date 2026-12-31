@@ -785,7 +785,7 @@ PLATFORM_META = {
         "border": "#0d9488",
         "text": "#5eead4",
         "glow": "#14b8a6",
-        "tab_name": "Play Games",
+        "tab_name": "Google Play Games",
         "tip": "เกมจาก Google Play Games บน PC"
     },
     "local": {
@@ -4918,7 +4918,7 @@ class MainWindow(QMainWindow):
         self.tab_bluestacks_btn.setIcon(get_platform_icon("android"))
         self.tab_bluestacks_btn.setIconSize(QtCore.QSize(16, 16))
 
-        self.tab_googleplay_btn = QPushButton("Play Games")
+        self.tab_googleplay_btn = QPushButton("Google Play Games")
         self.tab_googleplay_btn.setIcon(get_platform_icon("googleplay"))
         self.tab_googleplay_btn.setIconSize(QtCore.QSize(16, 16))
 
@@ -5364,7 +5364,7 @@ class MainWindow(QMainWindow):
         self.tab_bluestacks_btn.setIcon(get_platform_icon("android"))
         self.tab_bluestacks_btn.setIconSize(QtCore.QSize(16, 16))
         self.tab_bluestacks_btn.setText(f"Android ({counts['bluestacks']})")
-        self.tab_googleplay_btn.setText(f"Play Games ({counts['googleplay']})")
+        self.tab_googleplay_btn.setText(f"Google Play Games ({counts['googleplay']})")
 
         self.tab_other_btn.setText(f"📁 Local / Other ({counts['other']})")
 
