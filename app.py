@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
 import winreg
 import scanner
 import cover_fetcher
+import google_play
 from db import LibraryDB
 import updater
 
@@ -629,20 +630,24 @@ class TrayTwoColumnRecentWidget(QWidget):
 def get_game_platform(game: Dict) -> str:
     """
     Detects the gaming platform / source of a game based on paths, executable, and shortcut.
-    Returns: 'software', 'steam', 'epic', 'ubisoft', 'gog', 'ea', 'bluestacks', or 'local'.
+    Returns: 'software', 'steam', 'epic', 'ubisoft', 'gog', 'ea', 'bluestacks', 'googleplay', or 'local'.
     Manual override in game['platform'] takes absolute priority!
     """
     if game.get("is_software") or game.get("item_type") == "software":
         return "software"
 
     override = game.get("platform") or game.get("platform_override")
-    if override and override.lower() in ("software", "steam", "epic", "ubisoft", "gog", "ea", "bluestacks", "local"):
+    if override and override.lower() in ("software", "steam", "epic", "ubisoft", "gog", "ea", "bluestacks", "googleplay", "local"):
         return override.lower()
 
     folder = (game.get("folder_path") or "").lower()
     exe = (game.get("exe_path") or "").lower()
     lnk = (game.get("lnk_path") or "").lower()
     args = (game.get("launch_args") or "").lower()
+
+    # 0. Google Play Games (exe_path is a googleplaygames:// launch link)
+    if google_play.is_google_play_game(game):
+        return "googleplay"
 
     # 1. Android / BlueStacks shortcuts or players (MUST specifically contain bluestacks or hd-player)
     # Generic Windows desktop shortcuts (.lnk) are NOT treated as BlueStacks!
@@ -773,6 +778,15 @@ PLATFORM_META = {
         "glow": "#10b981",
         "tab_name": "Android",
         "tip": "เกม Android (BlueStacks)"
+    },
+    "googleplay": {
+        "label": "PLAY GAMES",
+        "bg": "#052e2b",
+        "border": "#0d9488",
+        "text": "#5eead4",
+        "glow": "#14b8a6",
+        "tab_name": "Play Games",
+        "tip": "เกมจาก Google Play Games บน PC"
     },
     "local": {
         "label": "LOCAL",
@@ -3288,7 +3302,7 @@ class GameDetailDialog(QDialog):
         border_color_btn.clicked.connect(self.choose_border_color)
         left_col.addWidget(border_color_btn)
 
-        if is_installed:
+        if is_installed and not google_play.is_google_play_game(self.game):
             open_folder_btn = QPushButton("📂 Open Program Folder" if is_sw else "📂 Open Game Folder")
             open_folder_btn.setStyleSheet(f"background-color: {BG_PANEL}; border: 1px solid {BORDER_DEFAULT}; color: {TEXT_PRIMARY};")
             open_folder_btn.clicked.connect(self.open_folder)
@@ -3373,7 +3387,7 @@ class GameDetailDialog(QDialog):
         # Executable Row with Change Button (Installed) or Status Hint (Uninstalled)
         if is_installed:
             exe_box = QHBoxLayout()
-            exe_name = os.path.basename(game.get('exe_path') or '')
+            exe_name = google_play.get_package(game.get('exe_path')) or os.path.basename(game.get('exe_path') or '')
             self.exe_lbl = QLabel(f"<b>Target:</b> <span style='color: {ACCENT_BLUE}; font-family: Consolas, monospace;'>{exe_name}</span> &nbsp;&nbsp;|&nbsp;&nbsp; <b>Plays:</b> {game.get('play_count', 0)}")
             self.exe_lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
             exe_box.addWidget(self.exe_lbl)
@@ -3454,6 +3468,7 @@ class GameDetailDialog(QDialog):
         self.plat_combo.addItem(get_platform_icon("gog"), "GOG Galaxy", "gog")
         self.plat_combo.addItem(get_platform_icon("ea"), "EA App", "ea")
         self.plat_combo.addItem(get_platform_icon("android"), "Android (BlueStacks)", "bluestacks")
+        self.plat_combo.addItem(get_platform_icon("googleplay"), "Google Play Games", "googleplay")
         self.plat_combo.addItem("📁 Local / Standalone PC", "local")
 
         curr_p = self.game.get("platform") or "auto"
@@ -4354,6 +4369,7 @@ class GameCard(QFrame):
             ("gog", "GOG Galaxy"),
             ("ea", "EA App"),
             ("bluestacks", "Android (BlueStacks)"),
+            ("googleplay", "Google Play Games"),
             ("local", "📁 Local / Standalone PC"),
         ]
         for p_id, p_label in platform_options:
@@ -4362,7 +4378,7 @@ class GameCard(QFrame):
             else:
                 is_active = (manual_override == p_id) if manual_override else (curr_plat == p_id)
             prefix = "✔ " if is_active else "   "
-            ico = get_platform_icon(p_id) if p_id in ("steam", "epic", "ubisoft", "gog", "ea", "bluestacks") else QIcon()
+            ico = get_platform_icon(p_id) if p_id in ("steam", "epic", "ubisoft", "gog", "ea", "bluestacks", "googleplay") else QIcon()
             p_act = plat_menu.addAction(ico, f"{prefix}{p_label}")
             p_act.triggered.connect(lambda _, pid=p_id: self.action_requested.emit(f"set_platform:{pid}", self.game))
 
@@ -4374,7 +4390,9 @@ class GameCard(QFrame):
             act_refresh_steam = menu.addAction("🔄 Auto-Update from Steam (ใช้ชื่อนี้)")
         act_rename = menu.addAction("✏ Rename Software" if is_sw else "✏ Rename Game")
         act_change_exe = menu.addAction("🎯 Change Target / Executable (.exe, .bat)")
-        act_open_dir = menu.addAction("📂 Open Folder" if is_sw else "📂 Open Game Folder")
+        act_open_dir = None
+        if not google_play.is_google_play_game(self.game):  # Play Games titles have no folder of their own
+            act_open_dir = menu.addAction("📂 Open Folder" if is_sw else "📂 Open Game Folder")
         menu.addSeparator()
         act_remove = menu.addAction("🗑 Remove from Library")
         act_delete_files = None
@@ -4396,7 +4414,7 @@ class GameCard(QFrame):
             self.action_requested.emit("rename", self.game)
         elif action == act_change_exe:
             self.action_requested.emit("change_exe", self.game)
-        elif action == act_open_dir:
+        elif act_open_dir and action == act_open_dir:
             self.action_requested.emit("open_dir", self.game)
         elif action == act_remove:
             self.action_requested.emit("remove", self.game)
@@ -4703,6 +4721,8 @@ class MainWindow(QMainWindow):
         self.add_menu.addSeparator()
         act_steam_sync = self.add_menu.addAction(get_platform_icon("steam"), "ซิงค์คลัง Steam (Sync Steam Library)...")
         act_steam_sync.triggered.connect(self.start_steam_sync)
+        act_gplay = self.add_menu.addAction(get_platform_icon("googleplay"), "นำเข้าเกมจาก Google Play Games...")
+        act_gplay.triggered.connect(self.import_google_play_games)
 
         act_add_g.triggered.connect(lambda: self.add_single_item_manually(is_software=False))
         act_add_s.triggered.connect(lambda: self.add_single_item_manually(is_software=True))
@@ -4898,6 +4918,10 @@ class MainWindow(QMainWindow):
         self.tab_bluestacks_btn.setIcon(get_platform_icon("android"))
         self.tab_bluestacks_btn.setIconSize(QtCore.QSize(16, 16))
 
+        self.tab_googleplay_btn = QPushButton("Play Games")
+        self.tab_googleplay_btn.setIcon(get_platform_icon("googleplay"))
+        self.tab_googleplay_btn.setIconSize(QtCore.QSize(16, 16))
+
         self.tab_other_btn = QPushButton("📁 Local / Non-Steam")
 
         self.tab_buttons = {
@@ -4910,6 +4934,7 @@ class MainWindow(QMainWindow):
             "gog": self.tab_gog_btn,
             "ea": self.tab_ea_btn,
             "bluestacks": self.tab_bluestacks_btn,
+            "googleplay": self.tab_googleplay_btn,
             "other": self.tab_other_btn
         }
 
@@ -5300,6 +5325,7 @@ class MainWindow(QMainWindow):
             "gog": 0,
             "ea": 0,
             "bluestacks": 0,
+            "googleplay": 0,
             "other": 0
         }
         for g in game_items:
@@ -5338,11 +5364,12 @@ class MainWindow(QMainWindow):
         self.tab_bluestacks_btn.setIcon(get_platform_icon("android"))
         self.tab_bluestacks_btn.setIconSize(QtCore.QSize(16, 16))
         self.tab_bluestacks_btn.setText(f"Android ({counts['bluestacks']})")
+        self.tab_googleplay_btn.setText(f"Play Games ({counts['googleplay']})")
 
         self.tab_other_btn.setText(f"📁 Local / Other ({counts['other']})")
 
         # Dynamically show launcher tabs if count > 0, or if currently active
-        optional_tabs = ["epic", "ubisoft", "gog", "ea", "bluestacks"]
+        optional_tabs = ["epic", "ubisoft", "gog", "ea", "bluestacks", "googleplay"]
         for opt in optional_tabs:
             btn = self.tab_buttons[opt]
             btn.setVisible(counts[opt] > 0 or self.current_filter_category == opt)
@@ -5366,6 +5393,8 @@ class MainWindow(QMainWindow):
                     btn.setStyleSheet("background-color: #2a0808; color: #f87171; font-weight: bold; border-radius: 6px; padding: 6px 14px; border: 1px solid #dc2626;")
                 elif cat == "bluestacks":
                     btn.setStyleSheet("background-color: #064e3b; color: #34d399; font-weight: bold; border-radius: 6px; padding: 6px 14px; border: 1px solid #059669;")
+                elif cat == "googleplay":
+                    btn.setStyleSheet("background-color: #052e2b; color: #5eead4; font-weight: bold; border-radius: 6px; padding: 6px 14px; border: 1px solid #0d9488;")
                 else:
                     btn.setStyleSheet(f"background-color: {ACCENT_BLUE}; color: #08111e; font-weight: bold; border-radius: 6px; padding: 6px 14px; border: 1px solid {ACCENT_BLUE};")
             else:
@@ -5424,6 +5453,8 @@ class MainWindow(QMainWindow):
                 elif self.current_filter_category == "ea" and p != "ea":
                     continue
                 elif self.current_filter_category == "bluestacks" and p != "bluestacks":
+                    continue
+                elif self.current_filter_category == "googleplay" and p != "googleplay":
                     continue
                 elif self.current_filter_category == "other" and p != "local":
                     continue
@@ -5728,6 +5759,15 @@ class MainWindow(QMainWindow):
         if not file_path:
             return
 
+        gplay_info = google_play.read_shortcut(file_path)
+        if gplay_info:
+            if google_play.add_to_library(self.db, gplay_info):
+                self.load_games_to_ui()
+                self.check_missing_covers()
+            else:
+                QMessageBox.information(self, "มีอยู่ในคลังแล้ว", f"'{gplay_info['name']}' มีอยู่ในคลังแล้ว")
+            return
+
         path_obj = Path(file_path)
         if path_obj.suffix.lower() == ".lnk":
             item_title = path_obj.stem
@@ -5771,6 +5811,25 @@ class MainWindow(QMainWindow):
         if not is_software:
             self.check_missing_covers()
 
+    def import_google_play_games(self):
+        """Adds every game installed through Google Play Games that is not in the library yet."""
+        found = google_play.find_installed_games()
+        added = [g for g in (google_play.add_to_library(self.db, info) for info in found) if g]
+        if added:
+            self.load_games_to_ui()
+            self.check_missing_covers()
+            names = "\n".join(f"• {g['name']}" for g in added)
+            QMessageBox.information(self, "Google Play Games", f"เพิ่มเกมใหม่ {len(added)} เกม:\n\n{names}")
+        elif found:
+            QMessageBox.information(self, "Google Play Games", f"เกมที่พบทั้งหมด {len(found)} เกม มีอยู่ในคลังแล้ว")
+        else:
+            QMessageBox.information(
+                self, "Google Play Games",
+                "ไม่พบเกมจาก Google Play Games ในเครื่อง\n\n"
+                "ถ้าติดตั้งเกมไว้แล้ว ให้สร้าง Shortcut ของเกมไว้บน Desktop จากในแอป Google Play Games "
+                "แล้วลากมาวางในหน้าต่างนี้ หรือกดนำเข้าอีกครั้ง"
+            )
+
     def dragEnterEvent(self, event: QtGui.QDragEnterEvent):
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
@@ -5809,6 +5868,16 @@ class MainWindow(QMainWindow):
 
         for path in file_paths:
             if not os.path.exists(path):
+                continue
+
+            # Case 0: Google Play Games shortcut (target is a link, not a file)
+            gplay_info = google_play.read_shortcut(path)
+            if gplay_info:
+                item = google_play.add_to_library(self.db, gplay_info)
+                if item:
+                    added_items.append(item)
+                else:
+                    already_known_names.append(gplay_info["name"])
                 continue
 
             path_obj = Path(path)
@@ -6334,6 +6403,19 @@ class MainWindow(QMainWindow):
 
     def launch_game(self, game: Dict, force_direct_exe: bool = False):
         exe_path = game.get("exe_path")
+
+        # Google Play Games: the link starts the game itself, skipping the Play Games library page
+        if google_play.is_google_play_game(game):
+            if not google_play.is_client_installed():
+                QMessageBox.warning(self, "Google Play Games", "ไม่พบ Google Play Games ในเครื่อง กรุณาติดตั้งก่อนเปิดเกมนี้")
+                return
+            try:
+                os.startfile(exe_path)
+                self.db.record_play(game["id"])
+            except OSError as e:
+                QMessageBox.warning(self, "Launch Error", f"เปิดเกมผ่าน Google Play Games ไม่สำเร็จ:\n{e}")
+            return
+
         ext = os.path.splitext(exe_path)[1].lower() if exe_path else ""
         has_valid_exe = bool(exe_path and os.path.exists(exe_path))
         is_steam = is_steam_game(game)

@@ -61,7 +61,7 @@ def update_current_version_in_code(new_ver: str):
 
 def check_syntax():
     print("🔍 ตรวจสอบความถูกต้องของ Syntax โค้ด...")
-    files = ["app.py", "db.py", "scanner.py", "cover_fetcher.py", "steam_sync.py", "updater.py"]
+    files = ["app.py", "db.py", "scanner.py", "cover_fetcher.py", "steam_sync.py", "updater.py", "game_files.py", "google_play.py"]
     for f in files:
         if os.path.exists(f):
             res = subprocess.run([sys.executable, "-m", "py_compile", f], capture_output=True, text=True)
@@ -140,7 +140,7 @@ def generate_manifest(new_version: str, changelog_text: str):
 def git_commit_and_push(new_version: str, changelog_text: str):
     print("📤 กำลัง Git Add, Commit และ Push ขึ้น origin/main...")
     subprocess.run(["git", "add", "app.py", "db.py", "scanner.py", "cover_fetcher.py",
-                    "steam_sync.py", "updater.py", "GameVault.spec", "build_release.py",
+                    "steam_sync.py", "updater.py", "game_files.py", "google_play.py", "assets", "GameVault.spec", "build_release.py",
                     "release_gui.py", "release.bat", ".gitignore"], check=False)
     
     msg = f"Bump v{new_version}: {changelog_text.splitlines()[0] if changelog_text else 'Release update'}"

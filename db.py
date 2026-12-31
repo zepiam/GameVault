@@ -123,7 +123,7 @@ class LibraryDB:
         norm_exe = os.path.normpath(exe_path).lower() if exe_path else ""
         norm_folder = os.path.normpath(folder_path).lower() if folder_path else ""
         for existing in self.games:
-            if appid and existing.get("appid") == appid:
+            if appid and existing.get("appid") == appid and existing.get("source") != "googleplay":
                 return existing
             if norm_exe and os.path.normpath(existing.get("exe_path", "")).lower() == norm_exe:
                 return existing

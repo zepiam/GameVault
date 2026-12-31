@@ -12,6 +12,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Set, Optional, Tuple
 
+from google_play import is_google_play_game
+
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 import sys
@@ -256,7 +258,8 @@ def sync_steam_library_into_db(db, progress_callback=None, cancel_flag=None) -> 
     for aid, item in installed.items():
         names_cache[str(aid)] = item["name"]
 
-    existing_games = db.get_all_games()
+    # Play Games titles may share a name/appid with a Steam game but are separate installs
+    existing_games = [g for g in db.get_all_games() if not is_google_play_game(g)]
     existing_by_appid = {g.get("appid"): g for g in existing_games if g.get("appid")}
 
     installed_added = 0
@@ -511,7 +514,7 @@ def check_and_update_installed_steam_games(db) -> int:
 
     installed_map = get_installed_steam_games(steam_path)
     lp_map = get_steam_last_played_map(steam_path)
-    all_games = db.get_all_games()
+    all_games = [g for g in db.get_all_games() if not is_google_play_game(g)]
     changed = 0
 
     for g in all_games:
