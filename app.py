@@ -880,6 +880,11 @@ class CoverFetchWorker(QThread):
                 break
             cover_path = game.get("cover_path")
             if cover_path and not os.path.exists(cover_path):
+                # Play Games: its own cached art is always the right game; a Steam name search may not be
+                package = google_play.get_package(game.get("exe_path"))
+                if package and google_play.create_cover(package, cover_path):
+                    self.cover_downloaded.emit(game["id"], cover_path, {})
+                    continue
                 details = cover_fetcher.fetch_cover_for_game(game["name"], cover_path)
                 if details and os.path.exists(cover_path):
                     self.cover_downloaded.emit(game["id"], cover_path, details)
@@ -5490,6 +5495,14 @@ class MainWindow(QMainWindow):
                 self.load_games_to_ui()
         except Exception as e:
             print(f"[check_steam_status_silent] Error: {e}")
+
+        # Same timer: pick up games newly installed through Google Play Games
+        try:
+            if self.db.get_setting("auto_scan_on_startup", True) and google_play.auto_add_new_games(self.db):
+                self.load_games_to_ui()
+                self.check_missing_covers()
+        except Exception as e:
+            print(f"[auto_add_google_play] Error: {e}")
 
     def on_refresh_clicked(self):
         """Refreshes library UI and scans monitored directories for newly added games."""

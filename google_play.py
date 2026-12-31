@@ -182,12 +182,58 @@ def create_cover(package: str, dest_path: str) -> bool:
         return False
 
 
+def _same_package(path: str, package: str) -> bool:
+    # ignored_paths holds normalized, lower-cased paths ("googleplaygames:\\launch\\?id=...")
+    p = path.lower()
+    return p.startswith("googleplaygames:") and re.search(rf"[?&]id={re.escape(package.lower())}(&|$)", p) is not None
+
+
 def add_to_library(db, info: Dict) -> Optional[Dict]:
     """Adds a game found by read_shortcut(). Returns None if it is already in the library."""
     for g in db.get_all_games():
         if get_package(g.get("exe_path")) == info["package"]:
             return None
+    # Explicitly adding a game again undoes an earlier "Remove from Library"
+    ignored = db.get_setting("ignored_paths", [])
+    kept = [p for p in ignored if not _same_package(p, info["package"])]
+    if len(kept) != len(ignored):
+        db.set_setting("ignored_paths", kept)
     # folder_path stays empty: the shortcut's folder (Desktop / Start Menu) is not the game's folder
     game = db.add_game(name=info["name"], exe_path=info["uri"], folder_path="", source="googleplay")
     create_cover(info["package"], game["cover_path"])
     return game
+
+
+_last_auto_listing: Optional[List] = None
+
+
+def auto_add_new_games(db) -> List[Dict]:
+    """
+    Adds newly installed games without user action; cheap enough to call on a timer.
+    Only looks at the Start Menu folder Play Games maintains, and does nothing while that
+    folder is unchanged. Games the user removed from the library are not added back.
+    """
+    global _last_auto_listing
+    listing = []
+    for base in (os.environ.get("APPDATA", ""), os.environ.get("ProgramData", "")):
+        folder = os.path.join(base, r"Microsoft\Windows\Start Menu\Programs\Google Play Games")
+        try:
+            with os.scandir(folder) as it:
+                listing += [(e.path, e.stat().st_mtime) for e in it if e.is_file()]
+        except OSError:
+            pass
+    listing.sort()
+    if listing == _last_auto_listing:
+        return []
+    _last_auto_listing = listing
+
+    ignored = db.get_setting("ignored_paths", [])
+    added = []
+    for path, _ in listing:
+        info = read_shortcut(path)
+        if not info or any(_same_package(p, info["package"]) for p in ignored):
+            continue
+        game = add_to_library(db, info)
+        if game:
+            added.append(game)
+    return added
