@@ -5767,7 +5767,9 @@ class MainWindow(QMainWindow):
     def add_single_item_manually(self, is_software: bool = False):
         title = "Select Software Executable / Script" if is_software else "Select Game Executable / Script"
         file_path, _ = QFileDialog.getOpenFileName(
-            self, title, "", "All Supported Files (*.exe *.bat *.cmd *.lnk *.url);;Executables (*.exe);;Batch Files (*.bat *.cmd);;Shortcuts (*.lnk);;All Files (*.*)"
+            self, title, "", "All Supported Files (*.exe *.bat *.cmd *.lnk *.url);;Executables (*.exe);;Batch Files (*.bat *.cmd);;Shortcuts (*.lnk);;All Files (*.*)",
+            # Return the .lnk itself; otherwise Windows returns its target .exe and the arguments are lost
+            options=QFileDialog.Option.DontResolveSymlinks
         )
         if not file_path:
             return
@@ -5901,7 +5903,7 @@ class MainWindow(QMainWindow):
                 folder_path = work_dir if work_dir and os.path.exists(work_dir) else os.path.dirname(target_exe)
                 clean_title = item_title if is_software_tab else (scanner.clean_game_name(item_title) or item_title)
 
-                if self.db.is_game_known(exe_path=target_exe or path, folder_path=folder_path):
+                if self.db.is_game_known(exe_path=target_exe or path, folder_path=folder_path, include_ignored=False):
                     already_known_names.append(clean_title)
                     continue
 
@@ -5933,7 +5935,7 @@ class MainWindow(QMainWindow):
                     if not clean_title or len(clean_title) < 2:
                         clean_title = scanner.clean_game_name(path_obj.stem) or path_obj.stem
 
-                if self.db.is_game_known(exe_path=str(path_obj), folder_path=folder_path):
+                if self.db.is_game_known(exe_path=str(path_obj), folder_path=folder_path, include_ignored=False):
                     already_known_names.append(clean_title)
                     continue
 
@@ -5987,7 +5989,7 @@ class MainWindow(QMainWindow):
                 res = scanner.find_game_executable_in_folder(path)
                 if res:
                     exe_path, game_title = res
-                    if self.db.is_game_known(exe_path=exe_path, folder_path=path):
+                    if self.db.is_game_known(exe_path=exe_path, folder_path=path, include_ignored=False):
                         already_known_names.append(game_title)
                         continue
 

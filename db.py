@@ -97,13 +97,14 @@ class LibraryDB:
         folders = [f for f in self.get_monitored_folders() if os.path.normpath(f).lower() != norm]
         self.set_setting("monitored_folders", folders)
 
-    def is_game_known(self, exe_path: Optional[str] = None, folder_path: Optional[str] = None) -> bool:
-        """Quickly checks if an executable path or folder path already belongs to any game or was intentionally removed."""
+    def is_game_known(self, exe_path: Optional[str] = None, folder_path: Optional[str] = None, include_ignored: bool = True) -> bool:
+        """Quickly checks if an executable path or folder path already belongs to any game or was intentionally removed.
+        include_ignored=False: the user is adding the item by hand, so an earlier removal must not block it."""
         norm_exe = os.path.normpath(exe_path).lower() if exe_path else ""
         norm_folder = os.path.normpath(folder_path).lower() if folder_path else ""
 
         # Check ignored/removed list so removed games are never re-scanned
-        ignored = [os.path.normpath(x).lower() for x in self.get_setting("ignored_paths", [])]
+        ignored = [os.path.normpath(x).lower() for x in self.get_setting("ignored_paths", [])] if include_ignored else []
         if norm_exe and norm_exe in ignored:
             return True
         if norm_folder and norm_folder in ignored:
